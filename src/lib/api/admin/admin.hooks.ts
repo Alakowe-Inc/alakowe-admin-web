@@ -1,3 +1,4 @@
+import { useMemo } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { withMock } from "../use-mock"
 import { payouts as seedPayouts, disputes as seedDisputes } from "../../mock-data"
@@ -92,6 +93,7 @@ import {
   type UpdateVoucherRequestDto,
   type VoucherResponse,
   type VoucherUsageResponse,
+  type VoucherFilterParams,
 } from "./admin.api"
 import type {
   LoginRequestDto,
@@ -1081,10 +1083,19 @@ export function useAdminCheckoutSessions(params?: { status?: string; search?: st
   })
 }
 
+const mockCheckoutSessionDetail = {
+  ...mockCheckoutSessionSummary,
+  items: [],
+  orders: [],
+  payment: {},
+  buyer: {},
+  shippingAddress: "",
+} as any
+
 export function useAdminCheckoutSession(id: number) {
   return useQuery({
     queryKey: ["admin-checkout-sessions", id],
-    queryFn: () => withMock(mockCheckoutSessionSummary, () => getAdminCheckoutSessionApi(id)),
+    queryFn: () => withMock(mockCheckoutSessionDetail, () => getAdminCheckoutSessionApi(id)),
     enabled: !!id,
   })
 }
@@ -1114,20 +1125,69 @@ const mockVoucher: VoucherResponse = {
   usageCount: 5,
   createdBy: "admin@example.com",
   dateCreated: new Date().toISOString(),
+  sellerEmail: null,
+  sellerName: null,
 }
 
-export function useAllVouchers() {
+const mockScopedVoucher: VoucherResponse = {
+  ...mockVoucher,
+  id: 2,
+  code: "SELLER20",
+  description: "20% off this seller's books",
+  discountPercent: 20,
+  amountCap: 500000,
+  minOrderAmount: null,
+  maxUses: 100,
+  perUserLimit: 1,
+  usageCount: 2,
+  sellerEmail: "seller@example.com",
+  sellerName: "Mock Seller Store",
+}
+
+export function useAllVouchers(params?: VoucherFilterParams) {
   return useQuery({
-    queryKey: ["admin-vouchers", "all"],
-    queryFn: () => withMock([mockVoucher], () => getAllVouchersApi()),
+    queryKey: ["admin-vouchers", "all", params?.sellerEmail ?? null, params?.Search ?? null, params?.isActive ?? null, params?.PageNumber ?? null, params?.PageSize ?? null],
+    queryFn: () => withMock([mockVoucher, mockScopedVoucher], () => getAllVouchersApi(params)),
   })
 }
 
-export function useActiveVouchers() {
+export function useActiveVouchers(params?: VoucherFilterParams) {
   return useQuery({
-    queryKey: ["admin-vouchers", "active"],
-    queryFn: () => withMock([mockVoucher], () => getActiveVouchersApi()),
+    queryKey: ["admin-vouchers", "active", params?.sellerEmail ?? null, params?.Search ?? null, params?.isActive ?? null, params?.PageNumber ?? null, params?.PageSize ?? null],
+    queryFn: () => withMock([mockVoucher, mockScopedVoucher], () => getActiveVouchersApi(params)),
   })
+}
+
+export interface SellerOption {
+  id?: number
+  email: string
+  name: string
+  storeName?: string | null
+  storeSlug?: string | null
+}
+
+export function useSellerOptions() {
+  const { data, isLoading } = useAdminCustomers({ PageSize: 100, PageNumber: 1 })
+
+  const options = useMemo<SellerOption[]>(() => {
+    const rows = data?.result ?? []
+    const byEmail = new Map<string, SellerOption>()
+    for (const row of rows as Array<AdminCustomerResponse & { storeName?: string | null; storeSlug?: string | null }>) {
+      const email = row.email?.trim().toLowerCase()
+      if (!email) continue
+      if (byEmail.has(email)) continue
+      byEmail.set(email, {
+        id: row.id,
+        email,
+        name: row.name?.trim() || email,
+        storeName: row.storeName ?? null,
+        storeSlug: row.storeSlug ?? null,
+      })
+    }
+    return Array.from(byEmail.values()).sort((a, b) => (a.storeName || a.name).localeCompare(b.storeName || b.name))
+  }, [data?.result])
+
+  return { options, isLoading }
 }
 
 export function useVoucherById(id: number) {
