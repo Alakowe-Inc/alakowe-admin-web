@@ -51,11 +51,12 @@ import type {
   UpdateVoucherRequestDto,
   VoucherResponse,
   VoucherUsageResponse,
+  VoucherFilterParams,
 } from "../types"
 
 export type { CustomerFilterParams } from "../types"
 export type { AdminDisputeResponse, AdminDisputeStatus, AdminDisputeDecision } from "../types"
-export type { CreateVoucherRequestDto, UpdateVoucherRequestDto, VoucherResponse, VoucherUsageResponse } from "../types"
+export type { CreateVoucherRequestDto, UpdateVoucherRequestDto, VoucherResponse, VoucherUsageResponse, VoucherFilterParams } from "../types"
 
 type LoginBody = LoginRequestDto
 type EmailOnlyBody = EmailOnlyRequest
@@ -857,13 +858,13 @@ export async function getVoucherByIdApi(id: number): Promise<VoucherResponse> {
   return data as VoucherResponse
 }
 
-export async function getAllVouchersApi(): Promise<VoucherResponse[]> {
-  const { data } = await client.get("/api/v1/adminvoucher/all")
+export async function getAllVouchersApi(params?: VoucherFilterParams): Promise<VoucherResponse[]> {
+  const { data } = await client.get("/api/v1/adminvoucher/all", { params })
   return data as VoucherResponse[]
 }
 
-export async function getActiveVouchersApi(): Promise<VoucherResponse[]> {
-  const { data } = await client.get("/api/v1/adminvoucher/active")
+export async function getActiveVouchersApi(params?: VoucherFilterParams): Promise<VoucherResponse[]> {
+  const { data } = await client.get("/api/v1/adminvoucher/active", { params })
   return data as VoucherResponse[]
 }
 

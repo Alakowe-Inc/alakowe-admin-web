@@ -1,9 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, Trash2, Edit, Save, TicketPercent } from "lucide-react";
 import { PageCard } from "@/admin/components/PageCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { StatusBadge } from "@/admin/components/StatusBadge";
+import { Paginator, usePaginated } from "@/admin/components/Paginator";
 import {
   Dialog,
   DialogContent,
@@ -12,9 +14,27 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   useAllVouchers,
   useCreateVoucher,
   useDeleteVoucher,
+  useSellerOptions,
   useUpdateVoucher,
 } from "@/lib/api/admin/admin.hooks";
 import type {
@@ -34,7 +54,28 @@ const toKobo = (naira: string): number | null => {
 const fromKobo = (kobo?: number | null): string =>
   kobo == null ? "" : String(kobo / 100);
 
-const emptyForm = {
+export const normalizeSellerEmail = (value: string): string | null => {
+  const trimmed = value.trim().toLowerCase();
+  return trimmed ? trimmed : null;
+};
+
+const MANUAL_SELLER_VALUE = "__manual__";
+
+export type VoucherFormState = {
+  code: string;
+  description: string;
+  discountPercent: string;
+  amountCap: string;
+  minOrderAmount: string;
+  maxUses: string;
+  perUserLimit: string;
+  validFrom: string;
+  validTo: string;
+  isActive: boolean;
+  sellerEmail: string;
+};
+
+export const emptyVoucherForm: VoucherFormState = {
   code: "",
   description: "",
   discountPercent: "10",
@@ -45,11 +86,10 @@ const emptyForm = {
   validFrom: new Date().toISOString().slice(0, 16),
   validTo: "",
   isActive: true,
+  sellerEmail: "",
 };
 
-type FormState = typeof emptyForm;
-
-function toCreatePayload(form: FormState): CreateVoucherRequestDto {
+export function toCreateVoucherPayload(form: VoucherFormState): CreateVoucherRequestDto {
   return {
     code: form.code.trim().toUpperCase(),
     description: form.description.trim() || null,
@@ -61,14 +101,15 @@ function toCreatePayload(form: FormState): CreateVoucherRequestDto {
     validFrom: form.validFrom ? new Date(form.validFrom).toISOString() : new Date().toISOString(),
     validTo: form.validTo ? new Date(form.validTo).toISOString() : null,
     isActive: form.isActive,
+    sellerEmail: normalizeSellerEmail(form.sellerEmail),
   };
 }
 
-function toUpdatePayload(id: number, form: FormState): UpdateVoucherRequestDto {
-  return { id, ...toCreatePayload(form) };
+export function toUpdateVoucherPayload(id: number, form: VoucherFormState): UpdateVoucherRequestDto {
+  return { id, ...toCreateVoucherPayload(form) };
 }
 
-function toForm(v: VoucherResponse): FormState {
+function hydrateVoucherForm(v: VoucherResponse): VoucherFormState {
   return {
     code: v.code ?? "",
     description: v.description ?? "",
@@ -80,11 +121,38 @@ function toForm(v: VoucherResponse): FormState {
     validFrom: v.validFrom ? new Date(v.validFrom).toISOString().slice(0, 16) : new Date().toISOString().slice(0, 16),
     validTo: v.validTo ? new Date(v.validTo).toISOString().slice(0, 16) : "",
     isActive: !!v.isActive,
+    sellerEmail: v.sellerEmail ?? "",
   };
 }
 
+const DEFAULT_PAGE_SIZE = 20;
+const SELLER_FILTER_ALL = "__all__";
+const SELLER_FILTER_GLOBAL = "__global__";
+
 export default function Vouchers() {
-  const { data: all, isLoading, refetch } = useAllVouchers();
+  const [sellerFilter, setSellerFilter] = useState<string>(SELLER_FILTER_ALL);
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const debounceTimer = useRef<ReturnType<typeof setTimeout>>();
+
+  useEffect(() => {
+    clearTimeout(debounceTimer.current);
+    debounceTimer.current = setTimeout(() => setDebouncedSearch(search), 300);
+    return () => clearTimeout(debounceTimer.current);
+  }, [search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, sellerFilter]);
+
+  const sellerEmailParam =
+    sellerFilter === SELLER_FILTER_ALL || sellerFilter === SELLER_FILTER_GLOBAL ? undefined : sellerFilter;
+  const { data: all, isLoading, refetch } = useAllVouchers({
+    sellerEmail: sellerEmailParam,
+    Search: debouncedSearch || undefined,
+  });
+  const { options: sellerOptions, isLoading: sellerOptionsLoading } = useSellerOptions();
 
   const createMutation = useCreateVoucher();
   const updateMutation = useUpdateVoucher();
@@ -92,42 +160,104 @@ export default function Vouchers() {
 
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<VoucherResponse | null>(null);
-  const [form, setForm] = useState<FormState>(emptyForm);
+  const [form, setForm] = useState<VoucherFormState>(emptyVoucherForm);
+  const [scope, setScope] = useState<"global" | "seller">("global");
+  const [sellerSelectValue, setSellerSelectValue] = useState<string>("");
+  const [confirmDelete, setConfirmDelete] = useState<VoucherResponse | null>(null);
+
+  const filtered = useMemo(() => {
+    let rows = all ?? [];
+    if (sellerFilter === SELLER_FILTER_GLOBAL) rows = rows.filter((v) => !v.sellerEmail);
+    const q = debouncedSearch.trim().toLowerCase();
+    if (q) {
+      rows = rows.filter((v) =>
+        [v.code, v.description, v.sellerEmail, v.sellerName]
+          .filter(Boolean)
+          .some((value) => String(value).toLowerCase().includes(q)),
+      );
+    }
+    return rows;
+  }, [all, debouncedSearch, sellerFilter]);
+
+  const paged = usePaginated(filtered, page, DEFAULT_PAGE_SIZE);
 
   const startCreate = () => {
     setEditing(null);
-    setForm({ ...emptyForm, validFrom: new Date().toISOString().slice(0, 16) });
+    setForm({ ...emptyVoucherForm, validFrom: new Date().toISOString().slice(0, 16) });
+    setScope("global");
+    setSellerSelectValue("");
     setOpen(true);
   };
 
   const startEdit = (v: VoucherResponse) => {
     setEditing(v);
-    setForm(toForm(v));
+    const next = hydrateVoucherForm(v);
+    setForm(next);
+    const normalized = normalizeSellerEmail(next.sellerEmail);
+    setScope(normalized ? "seller" : "global");
+    if (!normalized) {
+      setSellerSelectValue("");
+    } else if (sellerOptions.some((o) => o.email === normalized)) {
+      setSellerSelectValue(normalized);
+    } else {
+      setSellerSelectValue(MANUAL_SELLER_VALUE);
+    }
     setOpen(true);
   };
 
   const closeDialog = () => {
     setOpen(false);
     setEditing(null);
-    setForm({ ...emptyForm, validFrom: new Date().toISOString().slice(0, 16) });
+    setForm({ ...emptyVoucherForm, validFrom: new Date().toISOString().slice(0, 16) });
+    setScope("global");
+    setSellerSelectValue("");
   };
 
+  const isSellerScopeMissing = scope === "seller" && !normalizeSellerEmail(form.sellerEmail);
   const canSave = useMemo(() => {
     const pct = Number(form.discountPercent);
-    return form.code.trim().length > 0 && pct >= 1 && pct <= 100;
-  }, [form]);
+    if (!form.code.trim()) return false;
+    if (!Number.isFinite(pct) || pct < 1 || pct > 100) return false;
+    if (isSellerScopeMissing) return false;
+    return true;
+  }, [form.code, form.discountPercent, isSellerScopeMissing]);
 
   const submit = async () => {
-    if (!canSave) {
+    const pct = Number(form.discountPercent);
+    if (!form.code.trim() || !Number.isFinite(pct) || pct < 1 || pct > 100) {
       toast("Enter a code and a discount between 1 and 100.");
       return;
     }
+    if (scope === "seller" && !normalizeSellerEmail(form.sellerEmail)) {
+      toast("Select or enter a seller email for a seller-scoped voucher.");
+      return;
+    }
+    if (form.validFrom && form.validTo && new Date(form.validTo) <= new Date(form.validFrom)) {
+      toast("Valid To must be after Valid From.");
+      return;
+    }
+    const numericFields: Array<[string, string]> = [
+      ["Amount cap", form.amountCap],
+      ["Min order", form.minOrderAmount],
+      ["Max uses", form.maxUses],
+      ["Uses per user", form.perUserLimit],
+    ];
+    for (const [label, value] of numericFields) {
+      if (value === "") continue;
+      const n = Number(value);
+      if (!Number.isFinite(n) || n <= 0) {
+        toast(`${label} must be a positive number.`);
+        return;
+      }
+    }
+
     try {
+      const payloadForm = scope === "global" ? { ...form, sellerEmail: "" } : form;
       if (editing?.id) {
-        await updateMutation.mutateAsync(toUpdatePayload(editing.id, form));
+        await updateMutation.mutateAsync(toUpdateVoucherPayload(editing.id, payloadForm));
         toast("Voucher updated");
       } else {
-        await createMutation.mutateAsync(toCreatePayload(form));
+        await createMutation.mutateAsync(toCreateVoucherPayload(payloadForm));
         toast("Voucher created — share the code with users");
       }
       closeDialog();
@@ -137,15 +267,12 @@ export default function Vouchers() {
     }
   };
 
-  const list = all ?? [];
-
   return (
     <div className="space-y-5 animate-fade-in">
       <div>
         <h1 className="font-display text-2xl font-bold text-foreground">Vouchers</h1>
         <p className="text-sm text-muted-foreground">
-          Create percentage-off vouchers with an amount cap. Vouchers reduce what the buyer pays;
-          seller payouts are not affected — the platform absorbs the discount.
+          Global vouchers are platform-funded. Seller-scoped vouchers only discount that seller&apos;s items and reduce their payout; the discount cannot exceed the seller&apos;s payout.
         </p>
       </div>
 
@@ -158,110 +285,138 @@ export default function Vouchers() {
           </Button>
         }
       >
+        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center">
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search code, description, or seller..."
+            className="max-w-sm"
+          />
+          <Select value={sellerFilter} onValueChange={setSellerFilter}>
+            <SelectTrigger className="w-full sm:w-[260px]">
+              <SelectValue placeholder="Filter by seller" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={SELLER_FILTER_ALL}>All vouchers</SelectItem>
+              <SelectItem value={SELLER_FILTER_GLOBAL}>Global only</SelectItem>
+              {sellerOptions.map((option) => (
+                <SelectItem key={option.email} value={option.email}>
+                  {option.storeName || option.name} ({option.email})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
         {isLoading ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : list.length === 0 ? (
+        ) : filtered.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border bg-muted/30 p-6 text-center text-sm text-muted-foreground">
-            No vouchers yet. Create one to get started.
+            No vouchers found.
           </p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border/70 text-left text-[11px] uppercase tracking-wider text-muted-foreground">
-                  <th className="px-5 py-3">Code</th>
-                  <th className="px-5 py-3">Discount</th>
-                  <th className="px-5 py-3">Validity</th>
-                  <th className="px-5 py-3">Usage</th>
-                  <th className="px-5 py-3">Status</th>
-                  <th className="px-5 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {list.map((v) => (
-                  <tr key={v.id} className="border-b border-border/40 hover:bg-muted/40">
-                    <td className="px-5 py-3">
-                      <div className="flex items-center gap-2 font-semibold">
-                        <TicketPercent className="h-4 w-4 text-muted-foreground" />
-                        {v.code}
-                      </div>
-                      {v.description && (
-                        <div className="mt-1 text-xs text-muted-foreground">{v.description}</div>
-                      )}
-                    </td>
-                    <td className="px-5 py-3">
-                      <div className="text-xs text-muted-foreground">
-                        <span className="font-semibold text-foreground">{v.discountPercent ?? 0}%</span>
-                        {" "}off · Cap:{" "}
-                        <span className="font-semibold text-foreground">
-                          {v.amountCap != null ? `₦${(v.amountCap / 100).toLocaleString()}` : "—"}
-                        </span>
-                      </div>
-                      <div className="mt-1 text-xs text-muted-foreground">
-                        Min order:{" "}
-                        <span className="font-semibold text-foreground">
-                          {v.minOrderAmount != null ? `₦${(v.minOrderAmount / 100).toLocaleString()}` : "—"}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="px-5 py-3">
-                      <div className="text-xs font-medium text-muted-foreground">
-                        From: {v.validFrom ? new Date(v.validFrom).toLocaleDateString() : "—"}
-                      </div>
-                      <div className="mt-1 text-xs font-medium text-muted-foreground">
-                        To: {v.validTo ? new Date(v.validTo).toLocaleDateString() : "No expiry"}
-                      </div>
-                    </td>
-                    <td className="px-5 py-3">
-                      <div className="text-xs font-semibold">
-                        {v.usageCount ?? 0}{v.maxUses != null ? ` / ${v.maxUses}` : ""} used
-                      </div>
-                      <div className="mt-1 text-xs text-muted-foreground">
-                        Per user: {v.perUserLimit ?? "—"}
-                      </div>
-                    </td>
-                    <td className="px-5 py-3">
-                      <div className="text-xs font-semibold">
-                        {v.isActive ? "Active" : "Inactive"}
-                      </div>
-                    </td>
-                    <td className="px-5 py-3 text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-8 gap-1"
-                          onClick={() => startEdit(v)}
-                          disabled={!v.id}
-                        >
-                          <Edit className="h-3.5 w-3.5" /> Edit
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-8 text-destructive hover:bg-destructive/10"
-                          onClick={async () => {
-                            if (!v.id) return;
-                            try {
-                              await deleteMutation.mutateAsync(v.id);
-                              toast("Voucher deleted");
-                              refetch();
-                            } catch {
-                              toast("Failed to delete");
-                            }
-                          }}
-                          disabled={deleteMutation.isPending}
-                          title="Delete voucher"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </td>
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-border/70 text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                    <th className="px-5 py-3">Code</th>
+                    <th className="px-5 py-3">Applies to</th>
+                    <th className="px-5 py-3">Discount</th>
+                    <th className="px-5 py-3">Validity</th>
+                    <th className="px-5 py-3">Usage</th>
+                    <th className="px-5 py-3">Status</th>
+                    <th className="px-5 py-3 text-right">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {paged.map((v) => (
+                    <tr key={v.id} className="border-b border-border/40 hover:bg-muted/40">
+                      <td className="px-5 py-3">
+                        <div className="flex items-center gap-2 font-semibold">
+                          <TicketPercent className="h-4 w-4 text-muted-foreground" />
+                          {v.code}
+                        </div>
+                        {v.description && (
+                          <div className="mt-1 text-xs text-muted-foreground">{v.description}</div>
+                        )}
+                      </td>
+                      <td className="px-5 py-3">
+                        {v.sellerEmail ? (
+                          <div>
+                            <div className="text-xs font-semibold text-foreground">{v.sellerName || v.sellerEmail}</div>
+                            <div className="text-[11px] text-muted-foreground">{v.sellerEmail}</div>
+                          </div>
+                        ) : (
+                          <span className="inline-flex rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">Global</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-3">
+                        <div className="text-xs text-muted-foreground">
+                          <span className="font-semibold text-foreground">{v.discountPercent ?? 0}%</span>
+                          {" "}off · Cap:{" "}
+                          <span className="font-semibold text-foreground">
+                            {v.amountCap != null ? `₦${(v.amountCap / 100).toLocaleString()}` : "—"}
+                          </span>
+                        </div>
+                        <div className="mt-1 text-xs text-muted-foreground">
+                          Min order:{" "}
+                          <span className="font-semibold text-foreground">
+                            {v.minOrderAmount != null ? `₦${(v.minOrderAmount / 100).toLocaleString()}` : "—"}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-5 py-3">
+                        <div className="text-xs font-medium text-muted-foreground">
+                          From: {v.validFrom ? new Date(v.validFrom).toLocaleDateString() : "—"}
+                        </div>
+                        <div className="mt-1 text-xs font-medium text-muted-foreground">
+                          To: {v.validTo ? new Date(v.validTo).toLocaleDateString() : "No expiry"}
+                        </div>
+                      </td>
+                      <td className="px-5 py-3">
+                        <div className="text-xs font-semibold">
+                          {v.usageCount ?? 0}{v.maxUses != null ? ` / ${v.maxUses}` : ""} used
+                        </div>
+                        <div className="mt-1 text-xs text-muted-foreground">
+                          Per user: {v.perUserLimit ?? "—"}
+                        </div>
+                      </td>
+                      <td className="px-5 py-3">
+                        <StatusBadge status={v.isActive ? "Active" : "Suspended"} />
+                      </td>
+                      <td className="px-5 py-3 text-right">
+                        <div className="flex items-center justify-end gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 gap-1"
+                            onClick={() => startEdit(v)}
+                            disabled={!v.id}
+                          >
+                            <Edit className="h-3.5 w-3.5" /> Edit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-8 text-destructive hover:bg-destructive/10"
+                            onClick={() => setConfirmDelete(v)}
+                            disabled={deleteMutation.isPending}
+                            title="Delete voucher"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="border-t border-border/60 px-2">
+              <Paginator page={page} pageSize={DEFAULT_PAGE_SIZE} total={filtered.length} onPageChange={setPage} />
+            </div>
+          </>
         )}
       </PageCard>
 
@@ -299,6 +454,76 @@ export default function Vouchers() {
                 onChange={(e) => setForm((s) => ({ ...s, description: e.target.value }))}
               />
             </div>
+
+            <div className="sm:col-span-2">
+              <Label>Applies to</Label>
+              <Select
+                value={scope}
+                onValueChange={(value) => {
+                  const nextScope = value as "global" | "seller";
+                  setScope(nextScope);
+                  if (nextScope === "global") {
+                    setForm((s) => ({ ...s, sellerEmail: "" }));
+                    setSellerSelectValue("");
+                  } else if (sellerSelectValue && sellerSelectValue !== MANUAL_SELLER_VALUE) {
+                    setForm((s) => ({ ...s, sellerEmail: sellerSelectValue }));
+                  }
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Select scope" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="global">All sellers — platform-funded (default)</SelectItem>
+                  <SelectItem value="seller">Specific seller — seller-funded</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {scope === "seller" && (
+              <>
+                <div className="sm:col-span-2">
+                  <Label>Seller</Label>
+                  <Select
+                    value={sellerSelectValue}
+                    onValueChange={(value) => {
+                      setSellerSelectValue(value);
+                      if (value === MANUAL_SELLER_VALUE) {
+                        setForm((s) => ({ ...s, sellerEmail: s.sellerEmail || "" }));
+                        return;
+                      }
+                      setForm((s) => ({ ...s, sellerEmail: value }));
+                    }}
+                    disabled={sellerOptionsLoading}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder={sellerOptionsLoading ? "Loading sellers..." : "Select seller"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {sellerOptions.map((option) => (
+                        <SelectItem key={option.email} value={option.email}>
+                          {option.storeName || option.name} ({option.email})
+                        </SelectItem>
+                      ))}
+                      <SelectItem value={MANUAL_SELLER_VALUE}>Enter seller email manually</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {(sellerSelectValue === MANUAL_SELLER_VALUE || (!sellerOptionsLoading && sellerOptions.length === 0)) && (
+                  <div className="sm:col-span-2">
+                    <Label>Seller Email</Label>
+                    <Input
+                      value={form.sellerEmail}
+                      placeholder="seller@example.com"
+                      onChange={(e) => setForm((s) => ({ ...s, sellerEmail: e.target.value }))}
+                    />
+                  </div>
+                )}
+                {isSellerScopeMissing && (
+                  <p className="sm:col-span-2 text-xs text-destructive">Select or enter a seller email for a seller-scoped voucher.</p>
+                )}
+              </>
+            )}
 
             <div>
               <Label>Amount Cap ₦ (max discount, optional)</Label>
@@ -353,10 +578,7 @@ export default function Vouchers() {
               <Input
                 type="datetime-local"
                 value={form.validTo}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setForm((s) => ({ ...s, validTo: v }));
-                }}
+                onChange={(e) => setForm((s) => ({ ...s, validTo: e.target.value }))}
               />
             </div>
 
@@ -382,13 +604,42 @@ export default function Vouchers() {
             <Button
               className="gap-1.5"
               onClick={submit}
-              disabled={createMutation.isPending || updateMutation.isPending}
+              disabled={!canSave || createMutation.isPending || updateMutation.isPending}
             >
               <Save className="h-4 w-4" /> Save
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={!!confirmDelete} onOpenChange={(o) => !o && setConfirmDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete voucher?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will permanently remove voucher {confirmDelete?.code}. This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={async () => {
+                if (!confirmDelete?.id) return;
+                try {
+                  await deleteMutation.mutateAsync(confirmDelete.id);
+                  toast("Voucher deleted");
+                  setConfirmDelete(null);
+                  refetch();
+                } catch {
+                  toast("Failed to delete");
+                }
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
