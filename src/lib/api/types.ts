@@ -232,6 +232,7 @@ export interface CreateVoucherRequestDto {
   validFrom?: string
   validTo?: string | null
   isActive?: boolean
+  sellerEmail?: string | null
 }
 
 export interface UpdateVoucherRequestDto extends CreateVoucherRequestDto {
@@ -253,6 +254,16 @@ export interface VoucherResponse {
   usageCount?: number
   createdBy?: string | null
   dateCreated?: string
+  sellerEmail?: string | null
+  sellerName?: string | null
+}
+
+export interface VoucherFilterParams {
+  Search?: string
+  sellerEmail?: string
+  isActive?: boolean
+  PageNumber?: number
+  PageSize?: number
 }
 
 export interface VoucherUsageResponse {
