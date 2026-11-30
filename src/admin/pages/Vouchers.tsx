@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Plus, Trash2, Edit, Save, TicketPercent } from "lucide-react";
+import { Check, ChevronsUpDown, Plus, Trash2, Edit, Save, TicketPercent } from "lucide-react";
 import { PageCard } from "@/admin/components/PageCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,6 +30,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 import {
   useAllVouchers,
   useCreateVoucher,
@@ -163,7 +169,23 @@ export default function Vouchers() {
   const [form, setForm] = useState<VoucherFormState>(emptyVoucherForm);
   const [scope, setScope] = useState<"global" | "seller">("global");
   const [sellerSelectValue, setSellerSelectValue] = useState<string>("");
+  const [sellerPickerOpen, setSellerPickerOpen] = useState(false);
+  const [sellerPickerSearch, setSellerPickerSearch] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<VoucherResponse | null>(null);
+
+  const filteredSellerOptions = useMemo(() => {
+    const q = sellerPickerSearch.trim().toLowerCase();
+    if (!q) return sellerOptions;
+    return sellerOptions.filter((option) =>
+      [option.storeName, option.name, option.email].some((value) =>
+        value?.toLowerCase().includes(q),
+      ),
+    );
+  }, [sellerOptions, sellerPickerSearch]);
+  const selectedSellerOption = useMemo(
+    () => sellerOptions.find((option) => option.email === sellerSelectValue),
+    [sellerOptions, sellerSelectValue],
+  );
 
   const filtered = useMemo(() => {
     let rows = all ?? [];
@@ -186,6 +208,8 @@ export default function Vouchers() {
     setForm({ ...emptyVoucherForm, validFrom: new Date().toISOString().slice(0, 16) });
     setScope("global");
     setSellerSelectValue("");
+    setSellerPickerSearch("");
+    setSellerPickerOpen(false);
     setOpen(true);
   };
 
@@ -202,6 +226,8 @@ export default function Vouchers() {
     } else {
       setSellerSelectValue(MANUAL_SELLER_VALUE);
     }
+    setSellerPickerSearch("");
+    setSellerPickerOpen(false);
     setOpen(true);
   };
 
@@ -211,6 +237,8 @@ export default function Vouchers() {
     setForm({ ...emptyVoucherForm, validFrom: new Date().toISOString().slice(0, 16) });
     setScope("global");
     setSellerSelectValue("");
+    setSellerPickerSearch("");
+    setSellerPickerOpen(false);
   };
 
   const isSellerScopeMissing = scope === "seller" && !normalizeSellerEmail(form.sellerEmail);
@@ -465,6 +493,8 @@ export default function Vouchers() {
                   if (nextScope === "global") {
                     setForm((s) => ({ ...s, sellerEmail: "" }));
                     setSellerSelectValue("");
+                    setSellerPickerSearch("");
+                    setSellerPickerOpen(false);
                   } else if (sellerSelectValue && sellerSelectValue !== MANUAL_SELLER_VALUE) {
                     setForm((s) => ({ ...s, sellerEmail: sellerSelectValue }));
                   }
@@ -484,30 +514,84 @@ export default function Vouchers() {
               <>
                 <div className="sm:col-span-2">
                   <Label>Seller</Label>
-                  <Select
-                    value={sellerSelectValue}
-                    onValueChange={(value) => {
-                      setSellerSelectValue(value);
-                      if (value === MANUAL_SELLER_VALUE) {
-                        setForm((s) => ({ ...s, sellerEmail: s.sellerEmail || "" }));
-                        return;
-                      }
-                      setForm((s) => ({ ...s, sellerEmail: value }));
-                    }}
-                    disabled={sellerOptionsLoading}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder={sellerOptionsLoading ? "Loading sellers..." : "Select seller"} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {sellerOptions.map((option) => (
-                        <SelectItem key={option.email} value={option.email}>
-                          {option.storeName || option.name} ({option.email})
-                        </SelectItem>
-                      ))}
-                      <SelectItem value={MANUAL_SELLER_VALUE}>Enter seller email manually</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <Popover open={sellerPickerOpen} onOpenChange={setSellerPickerOpen}>
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        role="combobox"
+                        aria-expanded={sellerPickerOpen}
+                        className="w-full justify-between font-normal"
+                        disabled={sellerOptionsLoading}
+                      >
+                        <span className="truncate text-left">
+                          {sellerSelectValue === MANUAL_SELLER_VALUE
+                            ? "Enter seller email manually"
+                            : selectedSellerOption
+                              ? `${selectedSellerOption.storeName || selectedSellerOption.name} (${selectedSellerOption.email})`
+                              : sellerOptionsLoading
+                                ? "Loading sellers..."
+                                : "Search and select seller"}
+                        </span>
+                        <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
+                      <div className="p-2 border-b border-border">
+                        <Input
+                          autoFocus
+                          value={sellerPickerSearch}
+                          onChange={(e) => setSellerPickerSearch(e.target.value)}
+                          placeholder="Search by name, store, or email..."
+                          className="h-9"
+                        />
+                      </div>
+                      <div className="max-h-64 overflow-y-auto p-1">
+                        {filteredSellerOptions.map((option) => (
+                          <button
+                            key={option.email}
+                            type="button"
+                            className={cn(
+                              "flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground",
+                              sellerSelectValue === option.email && "bg-accent/60",
+                            )}
+                            onClick={() => {
+                              setSellerSelectValue(option.email);
+                              setForm((s) => ({ ...s, sellerEmail: option.email }));
+                              setSellerPickerOpen(false);
+                              setSellerPickerSearch("");
+                            }}
+                          >
+                            <Check className={cn("h-4 w-4 shrink-0", sellerSelectValue === option.email ? "opacity-100" : "opacity-0")} />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate font-medium">{option.storeName || option.name}</span>
+                              <span className="block truncate text-xs text-muted-foreground">{option.email}</span>
+                            </span>
+                          </button>
+                        ))}
+                        {filteredSellerOptions.length === 0 && (
+                          <p className="px-2 py-3 text-sm text-muted-foreground">No sellers match your search.</p>
+                        )}
+                        <div className="my-1 border-t border-border" />
+                        <button
+                          type="button"
+                          className={cn(
+                            "flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground",
+                            sellerSelectValue === MANUAL_SELLER_VALUE && "bg-accent/60",
+                          )}
+                          onClick={() => {
+                            setSellerSelectValue(MANUAL_SELLER_VALUE);
+                            setForm((s) => ({ ...s, sellerEmail: s.sellerEmail || "" }));
+                            setSellerPickerOpen(false);
+                            setSellerPickerSearch("");
+                          }}
+                        >
+                          <Check className={cn("h-4 w-4 shrink-0", sellerSelectValue === MANUAL_SELLER_VALUE ? "opacity-100" : "opacity-0")} />
+                          Enter seller email manually
+                        </button>
+                      </div>
+                    </PopoverContent>
+                  </Popover>
                 </div>
                 {(sellerSelectValue === MANUAL_SELLER_VALUE || (!sellerOptionsLoading && sellerOptions.length === 0)) && (
                   <div className="sm:col-span-2">
